@@ -1,0 +1,21 @@
+# Visual Studio and user-specific files
+.vs/
+.agents/
+.codex/
+*.suo
+*.user
+*.pubxml.user
+
+# Build and publish outputs
+[Bb]in/
+[Oo]bj/
+artifacts/
+Publish/
+*.zip
+
+# Machine-specific publish profiles
+Properties/PublishProfiles/
+
+# Runtime-generated calibration files
+calibration.txt
+calibration.txt.tmp

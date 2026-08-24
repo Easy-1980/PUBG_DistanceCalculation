@@ -1,14 +1,30 @@
-using System;
-using System.Threading.Tasks; 
-using System.Windows.Forms;
-using PUBG_CalculateDistance; // ÒıÓÃ Overlay µÄÃüÃû¿Õ¼ä
+using PUBG_CalculateDistance;
+using System.Runtime.InteropServices;
 
 namespace PUBG_DistanceCalculation
 {
     public partial class PUBG_Dist : Form
     {
-        // ÓÃÓÚ·ÀÖ¹ÖØ¸´µã»÷¡°¿ªÊ¼¡±°´Å¥
-        private bool isOverlayRunning = false;
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        private const int WM_HOTKEY = 0x0312;
+        private const int OverlayHotKeyId = 0x5043;
+        private const uint MOD_CONTROL = 0x0002;
+        private const uint MOD_NOREPEAT = 0x4000;
+        private const uint VK_OEM_3 = 0xC0;
+
+        private bool isOverlayRunning;
+        private bool isOverlayStopping;
+        private bool isClosing;
+        private bool allowClose;
+        private bool isOverlayHotKeyRegistered;
+        private bool hasShownHotKeyError;
+        private PUBG_Overlay? activeOverlay;
+        private Task? overlayTask;
 
         public PUBG_Dist()
         {
@@ -17,46 +33,147 @@ namespace PUBG_DistanceCalculation
 
         private void Setup_Click(object sender, EventArgs e)
         {
-            // Æô¶¯ Overlay Ïß³Ì
-            StartOverlayAsync();
+            StartOverlay();
         }
 
-        private async void StartOverlayAsync()
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+
+            isOverlayHotKeyRegistered = RegisterHotKey(
+                Handle,
+                OverlayHotKeyId,
+                MOD_CONTROL | MOD_NOREPEAT,
+                VK_OEM_3);
+
+            if (!isOverlayHotKeyRegistered && !hasShownHotKeyError)
+            {
+                hasShownHotKeyError = true;
+                BeginInvoke((MethodInvoker)(() =>
+                {
+                    if (!IsDisposed)
+                    {
+                        MessageBox.Show(this,
+                            "æ— æ³•æ³¨å†Œå…¨å±€å¿«æ·é”® Ctrl+`ï¼Œå¯èƒ½å·²è¢«å…¶ä»–ç¨‹åºå ç”¨ã€‚\nä»å¯ç‚¹å‡»â€œå¼€å§‹æµ‹è·â€æŒ‰é’®ä½¿ç”¨ã€‚",
+                            "PUBGæµ‹è·å·¥å…·",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                }));
+            }
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (isOverlayHotKeyRegistered)
+            {
+                UnregisterHotKey(Handle, OverlayHotKeyId);
+                isOverlayHotKeyRegistered = false;
+            }
+
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_HOTKEY && m.WParam.ToInt32() == OverlayHotKeyId)
+            {
+                ToggleOverlay();
+                return;
+            }
+
+            base.WndProc(ref m);
+        }
+
+        private void ToggleOverlay()
+        {
+            if (isClosing || IsDisposed) return;
+
+            if (!isOverlayRunning)
+            {
+                StartOverlay();
+                return;
+            }
+
+            if (isOverlayStopping) return;
+
+            isOverlayStopping = true;
+            activeOverlay?.Close();
+        }
+
+        private void StartOverlay()
+        {
+            if (isClosing || isOverlayRunning || IsDisposed) return;
+
+            overlayTask = RunOverlayAsync();
+        }
+
+        private async Task RunOverlayAsync()
         {
             isOverlayRunning = true;
-            this.WindowState = FormWindowState.Minimized; // Æô¶¯ºó×Ô¶¯×îĞ¡»¯ WinForm£¬²»µ²ÊÓÒ°
+            isOverlayStopping = false;
+            Setup.Enabled = false;
+            WindowState = FormWindowState.Minimized;
 
-            // ÔÚºóÌ¨Ïß³ÌÔËĞĞ Overlay£¬ÕâÑù²»»á¿¨ËÀ WinForm ½çÃæ
-            await Task.Run(async () =>
+            try
             {
-                try
+                // Overlay.Run() è‡ªå·±ç®¡ç†æ¸²æŸ“çº¿ç¨‹ï¼Œä¸éœ€è¦å†å¥—ä¸€å±‚ Task.Runã€‚
+                using (var overlay = new PUBG_Overlay())
                 {
-                    // ´´½¨ Overlay ÊµÀı
-                    using (var overlay = new PUBG_Overlay())
-                    {
-                        // Æô¶¯£¡ÕâĞĞ´úÂë»áÒ»Ö±×èÈû£¬Ö±µ½ÄãÔÚ Overlay Àïµ÷ÓÃ this.Close()
-                        await overlay.Run();
-                    }
+                    activeOverlay = overlay;
+                    await overlay.Run();
                 }
-                catch (Exception ex)
+            }
+            catch (Exception ex)
+            {
+                if (!isClosing)
                 {
-                    MessageBox.Show($"Overlay ÔËĞĞ³ö´í: {ex.Message}");
+                    MessageBox.Show(this, $"Overlay è¿è¡Œå‡ºé”™ï¼š{ex.Message}", "PUBGæµ‹è·å·¥å…·",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
-            });
+            }
+            finally
+            {
+                activeOverlay = null;
+                isOverlayRunning = false;
+                isOverlayStopping = false;
 
-            // µ± overlay.Run() ½áÊøºó£¨¼´ÄãÔÚ Overlay Àï°´ÁË Ctrl+`£©£¬´úÂë»á×ßµ½ÕâÀï
-            isOverlayRunning = false;
+                // ç»˜å›¾å±‚å…³é—­åä¸»çª—å£ç»§ç»­ä¿æŒæœ€å°åŒ–ï¼Œåªæ¢å¤â€œå¼€å§‹æµ‹è·â€æŒ‰é’®ã€‚
+                if (!isClosing && !IsDisposed)
+                {
+                    Setup.Enabled = true;
+                }
+            }
         }
 
-        // ´°Ìå¹Ø±ÕÊ±£¬È·±£Ç¿ÖÆÍË³öËùÓĞÏß³Ì
-        private void PUBG_Dist_FormClosing(object sender, FormClosingEventArgs e)
+        private async void PUBG_Dist_FormClosing(object sender, FormClosingEventArgs e)
         {
-            Environment.Exit(0);
-        }
+            if (allowClose) return;
 
-        private void Prompt_Click(object sender, EventArgs e)
-        {
+            if (isClosing)
+            {
+                e.Cancel = true;
+                return;
+            }
 
+            Task? runningTask = overlayTask;
+            if (runningTask == null || runningTask.IsCompleted) return;
+
+            e.Cancel = true;
+            isClosing = true;
+            isOverlayStopping = true;
+            Setup.Enabled = false;
+            activeOverlay?.Close();
+
+            try
+            {
+                await runningTask;
+            }
+            finally
+            {
+                allowClose = true;
+                Close();
+            }
         }
     }
 }
